@@ -9,6 +9,6 @@ services:
     startCommand: npm start
     envVars:
       - key: NODE_VERSION
-        value: "22.13.0"
+        value: "22"
       - key: ADMIN_EMAIL
         sync: false
