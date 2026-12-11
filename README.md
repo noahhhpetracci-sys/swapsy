@@ -2,6 +2,18 @@
 
 A clothing-swap marketplace. People list clothes, offer one of their items for someone else's, and pay a flat **$1 trade fee**. The fee is held on their card when they make the offer, **charged only if the other person accepts**, and released if the offer is declined, withdrawn or expires (after 6 days).
 
+## Features
+
+- Shop feed with search, categories, brand chips, size, condition and value filters, sorting, and a "following" feed
+- Item pages with up to 4 photos, description, seller rating, more from the seller and similar items
+- Profiles with bio, location, star rating, reviews, trade count, followers and following
+- Private messages, optionally about a specific item
+- Likes and a Saved page
+- Trade offers with the fee held, charged on acceptance and released otherwise; shipping addresses and tracking shared after acceptance; reviews after each trade
+- Owner earnings page
+
+`npm run build:demo` writes `dist/demo.html`, a single-file version of the site that runs on sample data in the browser (no server), for showing people what it looks like.
+
 ## Try it on your computer
 
 Install Node.js 22.13 or newer (nodejs.org), then in this folder run:

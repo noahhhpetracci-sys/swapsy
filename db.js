@@ -67,7 +67,51 @@ function open(dir) {
       amount_cents INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS likes (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS likes_item ON likes(item_id);
+    CREATE TABLE IF NOT EXISTS follows (
+      follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      followee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (follower_id, followee_id)
+    );
+    CREATE INDEX IF NOT EXISTS follows_followee ON follows(followee_id);
+    CREATE TABLE IF NOT EXISTS reviews (
+      id INTEGER PRIMARY KEY,
+      offer_id INTEGER NOT NULL REFERENCES offers(id),
+      from_id INTEGER NOT NULL REFERENCES users(id),
+      to_id INTEGER NOT NULL REFERENCES users(id),
+      stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+      body TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      UNIQUE (offer_id, from_id)
+    );
+    CREATE INDEX IF NOT EXISTS reviews_to ON reviews(to_id);
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY,
+      from_id INTEGER NOT NULL REFERENCES users(id),
+      to_id INTEGER NOT NULL REFERENCES users(id),
+      item_id INTEGER REFERENCES items(id),
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      read_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS messages_pair ON messages(from_id, to_id, created_at);
+    CREATE INDEX IF NOT EXISTS messages_to ON messages(to_id, read_at);
   `);
+  // Columns added after the first release.
+  const addCol = (table, col, def) => {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  };
+  addCol('users', 'bio', "TEXT NOT NULL DEFAULT ''");
+  addCol('users', 'location', "TEXT NOT NULL DEFAULT ''");
+  addCol('items', 'description', "TEXT NOT NULL DEFAULT ''");
+  addCol('items', 'photos', "TEXT NOT NULL DEFAULT '[]'");
   return db;
 }
 

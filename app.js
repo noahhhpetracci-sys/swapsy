@@ -119,7 +119,7 @@ function createApp({ db, stripe = null, config = {} }) {
     const sid = parseCookies(req.headers.cookie).sid;
     req.user = null;
     if (sid) {
-      req.user = db.prepare(`SELECT u.id, u.email, u.handle, u.address FROM sessions s JOIN users u ON u.id = s.user_id
+      req.user = db.prepare(`SELECT u.id, u.email, u.handle, u.address, u.bio, u.location FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha(sid), Date.now()) || null;
     }
     next();
@@ -142,7 +142,7 @@ function createApp({ db, stripe = null, config = {} }) {
     a.push(now); attempts.set(key, a); next();
   }
 
-  const me = (u) => u && { id: u.id, handle: u.handle, email: u.email, address: u.address, admin: isAdmin(u) };
+  const me = (u) => u && { id: u.id, handle: u.handle, email: u.email, address: u.address, bio: u.bio || '', location: u.location || '', admin: isAdmin(u) };
 
   // ---------- accounts ----------
   app.post('/api/signup', limit, (req, res) => {
@@ -173,42 +173,128 @@ function createApp({ db, stripe = null, config = {} }) {
     res.json({ ok: true });
   });
 
-  app.get('/api/me', (req, res) => res.json({ user: me(req.user), feeCents: cfg.feeCents, payments: stripe ? 'stripe' : 'demo' }));
+  const counts = (u) => u && {
+    offers: db.prepare(`SELECT COUNT(*) n FROM offers WHERE to_id = ? AND status = 'pending'`).get(u.id).n,
+    messages: db.prepare('SELECT COUNT(*) n FROM messages WHERE to_id = ? AND read_at IS NULL').get(u.id).n,
+  };
+  app.get('/api/me', (req, res) => res.json({ user: me(req.user), counts: counts(req.user), feeCents: cfg.feeCents, payments: stripe ? 'stripe' : 'demo' }));
 
   app.put('/api/me', auth, (req, res) => {
-    const address = str(req.body.address, 'Shipping address', { max: 400 });
-    db.prepare('UPDATE users SET address = ? WHERE id = ?').run(address, req.user.id);
-    res.json({ user: me({ ...req.user, address }) });
+    const cur = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    const b = req.body;
+    const address = b.address === undefined ? cur.address : str(b.address, 'Shipping address', { max: 400 });
+    const bio = b.bio === undefined ? cur.bio : str(b.bio, 'Bio', { max: 300 });
+    const location = b.location === undefined ? cur.location : str(b.location, 'Location', { max: 60 });
+    db.prepare('UPDATE users SET address = ?, bio = ?, location = ? WHERE id = ?').run(address, bio, location, req.user.id);
+    res.json({ user: me({ ...req.user, address, bio, location }) });
+  });
+
+  // ---------- profiles ----------
+  const userByHandle = (h) => db.prepare('SELECT * FROM users WHERE handle = ?').get(String(h || '').toLowerCase());
+  function profile(u, viewer) {
+    const r = db.prepare('SELECT COUNT(*) n, AVG(stars) avg FROM reviews WHERE to_id = ?').get(u.id);
+    return {
+      handle: u.handle, bio: u.bio, location: u.location, created_at: u.created_at,
+      rating: r.n ? Math.round(r.avg * 10) / 10 : null, reviews_count: r.n,
+      trades: db.prepare(`SELECT COUNT(*) n FROM offers WHERE status = 'accepted' AND (from_id = ? OR to_id = ?)`).get(u.id, u.id).n,
+      followers: db.prepare('SELECT COUNT(*) n FROM follows WHERE followee_id = ?').get(u.id).n,
+      following: db.prepare('SELECT COUNT(*) n FROM follows WHERE follower_id = ?').get(u.id).n,
+      is_following: !!viewer && !!db.prepare('SELECT 1 FROM follows WHERE follower_id = ? AND followee_id = ?').get(viewer.id, u.id),
+      is_me: !!viewer && viewer.id === u.id,
+    };
+  }
+  app.get('/api/users/:handle', (req, res) => {
+    const u = userByHandle(req.params.handle);
+    if (!u) throw new HttpError(404, 'No one with that username');
+    const items = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.owner_id = ? AND i.status = 'active' ORDER BY i.created_at DESC LIMIT 100`).all(u.id);
+    const reviews = db.prepare(`SELECT r.stars, r.body, r.created_at, f.handle AS from_handle FROM reviews r JOIN users f ON f.id = r.from_id WHERE r.to_id = ? ORDER BY r.created_at DESC LIMIT 50`).all(u.id);
+    res.json({ user: profile(u, req.user), items: items.map((i) => pubItem(i, req)), reviews });
+  });
+  app.post('/api/users/:handle/follow', auth, (req, res) => {
+    const u = userByHandle(req.params.handle);
+    if (!u) throw new HttpError(404, 'No one with that username');
+    if (u.id === req.user.id) throw bad("You can't follow yourself");
+    db.prepare('INSERT OR IGNORE INTO follows (follower_id, followee_id, created_at) VALUES (?, ?, ?)').run(req.user.id, u.id, Date.now());
+    res.json({ user: profile(u, req.user) });
+  });
+  app.delete('/api/users/:handle/follow', auth, (req, res) => {
+    const u = userByHandle(req.params.handle);
+    if (!u) throw new HttpError(404, 'No one with that username');
+    db.prepare('DELETE FROM follows WHERE follower_id = ? AND followee_id = ?').run(req.user.id, u.id);
+    res.json({ user: profile(u, req.user) });
   });
 
   // ---------- items ----------
-  const itemCols = `i.id, i.title, i.brand, i.size, i.cond, i.kind, i.color, i.value, i.wants, i.photo, i.status, i.created_at, u.handle AS owner, i.owner_id`;
-  const pubItem = (i, viewer) => i && ({ ...i, mine: !!viewer && i.owner_id === viewer.id, owner_id: undefined });
+  const itemCols = `i.id, i.title, i.brand, i.size, i.cond, i.kind, i.color, i.value, i.wants, i.description, i.photos, i.status, i.created_at,
+    u.handle AS owner, i.owner_id, (SELECT COUNT(*) FROM likes l WHERE l.item_id = i.id) AS likes`;
+  function likedSet(req) {
+    if (!req.user) return new Set();
+    if (!req._liked) req._liked = new Set(db.prepare('SELECT item_id FROM likes WHERE user_id = ?').all(req.user.id).map((r) => r.item_id));
+    return req._liked;
+  }
+  function pubItem(i, req) {
+    if (!i) return i;
+    let photos = [];
+    try { photos = JSON.parse(i.photos || '[]'); } catch { photos = []; }
+    return { ...i, photos, photo: photos[0] || null, mine: !!req.user && i.owner_id === req.user.id, liked: likedSet(req).has(i.id), owner_id: undefined };
+  }
+  const SORTS = { new: 'i.created_at DESC', value_desc: 'i.value DESC, i.created_at DESC', value_asc: 'i.value ASC, i.created_at DESC', popular: 'likes DESC, i.created_at DESC' };
 
   app.get('/api/items', (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase().slice(0, 80);
     const cat = String(req.query.cat || 'all');
     const where = [`i.status = 'active'`], args = [];
-    if (q) { where.push(`lower(i.title || ' ' || i.brand || ' ' || i.wants || ' ' || i.kind) LIKE ? ESCAPE '\\'`); args.push('%' + q.replace(/[\\%_]/g, '\\$&') + '%'); }
+    if (q) { where.push(`lower(i.title || ' ' || i.brand || ' ' || i.wants || ' ' || i.kind || ' ' || i.description) LIKE ? ESCAPE '\\'`); args.push('%' + q.replace(/[\\%_]/g, '\\$&') + '%'); }
     if (CATS[cat]) { where.push(`i.kind IN (${CATS[cat].map(() => '?').join(',')})`); args.push(...CATS[cat]); }
-    const rows = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE ${where.join(' AND ')} ORDER BY i.created_at DESC LIMIT 200`).all(...args);
-    res.json({ items: rows.map((r) => pubItem(r, req.user)) });
+    if (req.query.brand) { where.push('lower(i.brand) = ?'); args.push(String(req.query.brand).toLowerCase().slice(0, 30)); }
+    if (req.query.size) { where.push('lower(i.size) = ?'); args.push(String(req.query.size).toLowerCase().slice(0, 12)); }
+    if (CONDS.includes(req.query.cond)) { where.push('i.cond = ?'); args.push(req.query.cond); }
+    const min = Number(req.query.min), max = Number(req.query.max);
+    if (min > 0) { where.push('i.value >= ?'); args.push(min); }
+    if (max > 0) { where.push('i.value <= ?'); args.push(max); }
+    if (req.query.following === '1' && req.user) { where.push('i.owner_id IN (SELECT followee_id FROM follows WHERE follower_id = ?)'); args.push(req.user.id); }
+    const order = SORTS[req.query.sort] || SORTS.new;
+    const rows = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 200`).all(...args);
+    res.json({ items: rows.map((r) => pubItem(r, req)) });
+  });
+
+  app.get('/api/brands', (req, res) => {
+    const rows = db.prepare(`SELECT brand, COUNT(*) AS n FROM items WHERE status = 'active' AND brand != '' GROUP BY lower(brand) ORDER BY n DESC, brand LIMIT 12`).all();
+    res.json({ brands: rows });
   });
 
   app.get('/api/items/mine', auth, (req, res) => {
     const rows = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.owner_id = ? AND i.status != 'removed' ORDER BY i.created_at DESC`).all(req.user.id);
-    res.json({ items: rows.map((r) => pubItem(r, req.user)) });
+    res.json({ items: rows.map((r) => pubItem(r, req)) });
+  });
+
+  app.get('/api/likes', auth, (req, res) => {
+    const rows = db.prepare(`SELECT ${itemCols} FROM likes lk JOIN items i ON i.id = lk.item_id JOIN users u ON u.id = i.owner_id
+      WHERE lk.user_id = ? AND i.status != 'removed' ORDER BY lk.created_at DESC`).all(req.user.id);
+    res.json({ items: rows.map((r) => pubItem(r, req)) });
   });
 
   app.get('/api/items/:id', (req, res) => {
     const it = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.id = ? AND i.status != 'removed'`).get(intId(req.params.id));
     if (!it) throw new HttpError(404, 'Listing not found');
-    res.json({ item: pubItem(it, req.user) });
+    const more = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.owner_id = ? AND i.id != ? AND i.status = 'active' ORDER BY i.created_at DESC LIMIT 6`).all(it.owner_id, it.id);
+    const similar = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.kind = ? AND i.owner_id != ? AND i.status = 'active' ORDER BY abs(i.value - ?) LIMIT 6`).all(it.kind, it.owner_id, it.value);
+    res.json({ item: pubItem(it, req), seller: profile(userByHandle(it.owner), req.user), more: more.map((r) => pubItem(r, req)), similar: similar.map((r) => pubItem(r, req)) });
   });
 
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024, files: 1, fields: 20 } });
-  app.post('/api/items', auth, upload.single('photo'), (req, res) => {
-    const b = req.body || {};
+  app.post('/api/items/:id/like', auth, (req, res) => {
+    const id = intId(req.params.id);
+    if (!db.prepare(`SELECT 1 FROM items WHERE id = ? AND status != 'removed'`).get(id)) throw new HttpError(404, 'Listing not found');
+    db.prepare('INSERT OR IGNORE INTO likes (user_id, item_id, created_at) VALUES (?, ?, ?)').run(req.user.id, id, Date.now());
+    res.json({ liked: true, likes: db.prepare('SELECT COUNT(*) n FROM likes WHERE item_id = ?').get(id).n });
+  });
+  app.delete('/api/items/:id/like', auth, (req, res) => {
+    const id = intId(req.params.id);
+    db.prepare('DELETE FROM likes WHERE user_id = ? AND item_id = ?').run(req.user.id, id);
+    res.json({ liked: false, likes: db.prepare('SELECT COUNT(*) n FROM likes WHERE item_id = ?').get(id).n });
+  });
+
+  function itemFields(b) {
     const item = {
       title: str(b.title, 'Title', { min: 2, max: 60 }),
       brand: str(b.brand, 'Brand', { max: 30 }),
@@ -218,19 +304,40 @@ function createApp({ db, stripe = null, config = {} }) {
       color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#2b3cff',
       value: Math.round(Number(b.value)),
       wants: str(b.wants, 'Would swap for', { max: 60 }),
+      description: str(b.description, 'Description', { max: 1000 }),
     };
     if (!Number.isFinite(item.value) || item.value < 1 || item.value > 5000) throw bad('Value must be between $1 and $5000');
-    let photo = null;
-    if (req.file) {
-      const ext = sniffImage(req.file.buffer);
-      if (!ext) throw bad('Photo must be a JPEG, PNG, WebP or GIF');
+    return item;
+  }
+  function savePhotos(files) {
+    const checked = (files || []).map((f) => ({ f, ext: sniffImage(f.buffer) }));
+    if (checked.some((c) => !c.ext)) throw bad('Photos must be JPEG, PNG, WebP or GIF');
+    return checked.map(({ f, ext }) => {
       const name = crypto.randomBytes(12).toString('hex') + '.' + ext;
-      fs.writeFileSync(path.join(cfg.uploadDir, name), req.file.buffer);
-      photo = '/uploads/' + name;
-    }
-    const r = db.prepare(`INSERT INTO items (owner_id, title, brand, size, cond, kind, color, value, wants, photo, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(req.user.id, item.title, item.brand, item.size, item.cond, item.kind, item.color, item.value, item.wants, photo, Date.now());
+      fs.writeFileSync(path.join(cfg.uploadDir, name), f.buffer);
+      return '/uploads/' + name;
+    });
+  }
+
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 6 * 1024 * 1024, files: 4, fields: 20 } });
+  app.post('/api/items', auth, upload.array('photos', 4), (req, res) => {
+    const item = itemFields(req.body || {});
+    const photos = savePhotos(req.files);
+    const r = db.prepare(`INSERT INTO items (owner_id, title, brand, size, cond, kind, color, value, wants, description, photos, photo, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(req.user.id, item.title, item.brand, item.size, item.cond, item.kind, item.color, item.value, item.wants, item.description, JSON.stringify(photos), photos[0] || null, Date.now());
     res.status(201).json({ id: Number(r.lastInsertRowid) });
+  });
+
+  // Edit a listing. New photos, if any are sent, replace the old ones.
+  app.put('/api/items/:id', auth, upload.array('photos', 4), (req, res) => {
+    const id = intId(req.params.id);
+    const it = db.prepare(`SELECT * FROM items WHERE id = ? AND owner_id = ? AND status != 'removed'`).get(id, req.user.id);
+    if (!it) throw new HttpError(404, 'Listing not found');
+    const item = itemFields(req.body || {});
+    const photos = req.files && req.files.length ? savePhotos(req.files) : JSON.parse(it.photos || '[]');
+    db.prepare(`UPDATE items SET title = ?, brand = ?, size = ?, cond = ?, kind = ?, color = ?, value = ?, wants = ?, description = ?, photos = ?, photo = ? WHERE id = ?`)
+      .run(item.title, item.brand, item.size, item.cond, item.kind, item.color, item.value, item.wants, item.description, JSON.stringify(photos), photos[0] || null, id);
+    res.json({ ok: true });
   });
 
   app.delete('/api/items/:id', auth, async (req, res) => {
@@ -247,6 +354,40 @@ function createApp({ db, stripe = null, config = {} }) {
     const r = db.prepare(`UPDATE items SET status = 'active', created_at = ? WHERE id = ? AND owner_id = ? AND status = 'traded'`).run(Date.now(), intId(req.params.id), req.user.id);
     if (!r.changes) throw new HttpError(404, 'Listing not found');
     res.json({ ok: true });
+  });
+
+  // ---------- messages ----------
+  app.get('/api/threads', auth, (req, res) => {
+    const me_ = req.user.id;
+    const rows = db.prepare(`SELECT CASE WHEN from_id = ? THEN to_id ELSE from_id END AS other, MAX(created_at) AS at,
+      SUM(CASE WHEN to_id = ? AND read_at IS NULL THEN 1 ELSE 0 END) AS unread
+      FROM messages WHERE from_id = ? OR to_id = ? GROUP BY other ORDER BY at DESC LIMIT 100`).all(me_, me_, me_, me_);
+    const last = db.prepare(`SELECT body, from_id FROM messages WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?) ORDER BY created_at DESC, id DESC LIMIT 1`);
+    const handle = db.prepare('SELECT handle FROM users WHERE id = ?');
+    res.json({ threads: rows.map((r) => { const l = last.get(me_, r.other, r.other, me_); return { with: handle.get(r.other).handle, at: r.at, unread: r.unread, last: l.body, last_mine: l.from_id === me_ }; }) });
+  });
+  app.get('/api/threads/:handle', auth, (req, res) => {
+    const u = userByHandle(req.params.handle);
+    if (!u) throw new HttpError(404, 'No one with that username');
+    const msgs = db.prepare(`SELECT m.id, m.body, m.created_at, m.item_id, m.from_id = ? AS mine FROM messages m
+      WHERE (m.from_id = ? AND m.to_id = ?) OR (m.from_id = ? AND m.to_id = ?) ORDER BY m.created_at, m.id LIMIT 500`).all(req.user.id, req.user.id, u.id, u.id, req.user.id);
+    db.prepare('UPDATE messages SET read_at = ? WHERE to_id = ? AND from_id = ? AND read_at IS NULL').run(Date.now(), req.user.id, u.id);
+    const itemIds = [...new Set(msgs.map((m) => m.item_id).filter(Boolean))];
+    const items = {};
+    for (const id of itemIds) { const it = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.id = ?`).get(id); if (it) items[id] = pubItem(it, req); }
+    res.json({ with: profile(u, req.user), messages: msgs.map((m) => ({ ...m, mine: !!m.mine })), items });
+  });
+  app.post('/api/threads/:handle', auth, (req, res) => {
+    const u = userByHandle(req.params.handle);
+    if (!u) throw new HttpError(404, 'No one with that username');
+    if (u.id === req.user.id) throw bad("You can't message yourself");
+    const body = str(req.body.body, 'Message', { min: 1, max: 1000 });
+    let itemId = null;
+    if (req.body.item) { itemId = intId(req.body.item); if (!db.prepare('SELECT 1 FROM items WHERE id = ?').get(itemId)) itemId = null; }
+    const recent = db.prepare('SELECT COUNT(*) n FROM messages WHERE from_id = ? AND created_at > ?').get(req.user.id, Date.now() - 60e3).n;
+    if (recent >= 20) throw new HttpError(429, "You're sending messages too fast. Wait a minute.");
+    db.prepare('INSERT INTO messages (from_id, to_id, item_id, body, created_at) VALUES (?, ?, ?, ?, ?)').run(req.user.id, u.id, itemId, body, Date.now());
+    res.status(201).json({ ok: true });
   });
 
   // ---------- payments ----------
@@ -332,12 +473,15 @@ function createApp({ db, stripe = null, config = {} }) {
       WHERE (o.from_id = ? AND o.paid_at IS NOT NULL) OR (o.to_id = ? AND o.paid_at IS NOT NULL)
       ORDER BY o.created_at DESC LIMIT 200`).all(req.user.id, req.user.id);
     const item = db.prepare(`SELECT ${itemCols} FROM items i JOIN users u ON u.id = i.owner_id WHERE i.id = ?`);
+    const review = db.prepare('SELECT stars, body, created_at FROM reviews WHERE offer_id = ? AND from_id = ?');
     const out = rows.map((o) => {
       const incoming = o.to_id === req.user.id;
       return {
         id: o.id, incoming, status: o.status, fee_cents: o.fee_cents, created_at: o.created_at,
         from: o.from_handle, to: o.to_handle,
-        give: pubItem(item.get(o.give_item), req.user), get: pubItem(item.get(o.get_item), req.user),
+        give: pubItem(item.get(o.give_item), req), get: pubItem(item.get(o.get_item), req),
+        my_review: o.status === 'accepted' ? review.get(o.id, req.user.id) || null : null,
+        their_review: o.status === 'accepted' ? review.get(o.id, incoming ? o.from_id : o.to_id) || null : null,
         // Addresses are shared only once both people have agreed to the swap.
         their_address: o.status === 'accepted' ? (incoming ? o.from_address : o.to_address) : null,
         my_tracking: incoming ? o.to_tracking : o.from_tracking,
@@ -393,6 +537,18 @@ function createApp({ db, stripe = null, config = {} }) {
     const t = str(req.body.tracking, 'Tracking number', { min: 3, max: 80 });
     db.prepare(`UPDATE offers SET ${o.from_id === req.user.id ? 'from_tracking' : 'to_tracking'} = ? WHERE id = ?`).run(t, o.id);
     res.json({ ok: true });
+  });
+
+  app.post('/api/offers/:id/review', auth, (req, res) => {
+    const o = db.prepare(`SELECT * FROM offers WHERE id = ? AND status = 'accepted' AND (from_id = ? OR to_id = ?)`).get(intId(req.params.id), req.user.id, req.user.id);
+    if (!o) throw new HttpError(404, 'Trade not found');
+    const stars = Number(req.body.stars);
+    if (!Number.isInteger(stars) || stars < 1 || stars > 5) throw bad('Pick 1 to 5 stars');
+    const body = str(req.body.body, 'Review', { max: 500 });
+    const r = db.prepare('INSERT OR IGNORE INTO reviews (offer_id, from_id, to_id, stars, body, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(o.id, req.user.id, o.from_id === req.user.id ? o.to_id : o.from_id, stars, body, Date.now());
+    if (!r.changes) throw new HttpError(409, 'You already reviewed this trade');
+    res.status(201).json({ ok: true });
   });
 
   // ---------- owner earnings ----------

@@ -11,17 +11,19 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><linearGradient id="sh" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></linearGradient></defs></svg>
-<div class="banner" id="demoBanner" hidden><div class="wrap">Demo payment mode: offers are marked paid without charging a card. Add Stripe keys to take real fees.</div></div>
+<div class="banner" id="demoBanner" hidden><div class="wrap" id="demoText"></div></div>
 <header>
   <div class="wrap bar">
     <a class="logo" href="#shop">swapsy<i>.</i></a>
     <label class="search" aria-label="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="q" type="search" placeholder="Search for items, brands or styles"></label>
     <nav class="nav">
-      <a href="#closet" data-v="closet"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-4px"><path d="M8 3 3 6l2 5 2-1v11h10V10l2 1 2-5-5-3a4 4 0 0 1-8 0Z"/></svg><span class="lbl"> Closet</span></a>
-      <a href="#offers" data-v="offers"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-4px"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg><span class="lbl"> Offers</span><span class="badge" id="ob" hidden></span></a>
-      <a href="#earnings" data-v="earnings" id="earnLink" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-4px"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg><span class="lbl"> Earnings</span></a>
-      <a href="#account" data-v="account" id="acctLink"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-4px"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg><span class="lbl" id="acctLbl"> Log in</span></a>
-      <button class="btn acc sell" id="sellBtn">List an item</button>
+      <a href="#saved" data-v="saved" title="Saved"><svg class="ic" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg><span class="lbl"> Saved</span></a>
+      <a href="#messages" data-v="messages" title="Messages"><svg class="ic" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4Z"/></svg><span class="lbl"> Messages</span><span class="badge" id="mb" hidden></span></a>
+      <a href="#offers" data-v="offers" title="Offers"><svg class="ic" viewBox="0 0 24 24"><path d="M4 8h14l-4-4M20 16H6l4 4"/></svg><span class="lbl"> Offers</span><span class="badge" id="ob" hidden></span></a>
+      <a href="#closet" data-v="closet" title="Closet"><svg class="ic" viewBox="0 0 24 24"><path d="M8 3 3 6l2 5 2-1v11h10V10l2 1 2-5-5-3a4 4 0 0 1-8 0Z"/></svg><span class="lbl"> Closet</span></a>
+      <a href="#earnings" data-v="earnings" id="earnLink" title="Earnings" hidden><svg class="ic" viewBox="0 0 24 24"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg><span class="lbl"> Earnings</span></a>
+      <a href="#account" data-v="account" id="acctLink" title="Account"><span id="acctAv"></span><span class="lbl" id="acctLbl"> Log in</span></a>
+      <button class="btn acc sell" id="sellBtn">Sell</button>
     </nav>
   </div>
   <div class="wrap cats" id="cats"></div>
@@ -29,42 +31,54 @@
 
 <main>
 <section class="view" id="v-shop">
-  <div class="hero"><div class="wrap">
+  <div class="hero" id="hero"><div class="wrap">
     <div><h1>Trade clothes, not cash.</h1><p>Swap what you're over for something you'll actually wear. No prices, no haggling, just a flat <span class="feeTxt">$1</span> fee when a trade goes through.</p><a class="btn" href="#closet" style="display:inline-flex;align-items:center;text-decoration:none">Start a closet</a></div>
     <div class="pile" id="pile"></div>
   </div></div>
   <div class="wrap">
+    <div id="brandRow"></div>
     <div class="head"><div><h2 id="gridTitle">Fresh to trade</h2><p id="gridSub"></p></div></div>
+    <div class="filters" id="filters">
+      <button class="chip" id="fFollow" hidden>Following</button>
+      <select id="fSize" aria-label="Size"><option value="">Any size</option><option>XS</option><option>S</option><option>M</option><option>L</option><option>XL</option><option>One size</option></select>
+      <select id="fCond" aria-label="Condition"><option value="">Any condition</option><option>Like new</option><option>Good</option><option>Worn in</option></select>
+      <select id="fVal" aria-label="Value"><option value="">Any value</option><option value="0-20">Under $20</option><option value="20-50">$20 to $50</option><option value="50-100">$50 to $100</option><option value="100-0">$100 and up</option></select>
+      <select id="fSort" aria-label="Sort"><option value="new">Newest</option><option value="popular">Most liked</option><option value="value_desc">Value: high to low</option><option value="value_asc">Value: low to high</option></select>
+      <button class="chip" id="fClear" hidden>Clear filters</button>
+    </div>
     <div class="grid" id="grid"></div>
     <div class="how">
       <div><b>1. List it</b><p>Photograph something you don't wear, say roughly what it's worth and what you'd swap it for.</p></div>
-      <div><b>2. Offer a swap</b><p>Find a piece you love and offer one of yours. Your card is held for the <span class="feeTxt">$1</span> fee.</p></div>
-      <div><b>3. Ship and wear</b><p>If they accept, the fee is charged and you swap addresses to post. If not, the hold is released.</p></div>
+      <div><b>2. Offer a swap</b><p>Find a piece you love, message the owner, and offer one of yours. Your card is held for the <span class="feeTxt">$1</span> fee.</p></div>
+      <div><b>3. Ship and review</b><p>If they accept, the fee is charged and you swap addresses to post. Then rate each other.</p></div>
     </div>
   </div>
 </section>
 
+<section class="view" id="v-item"><div class="wrap" id="itemPage"></div></section>
+<section class="view" id="v-user"><div class="wrap" id="userPage"></div></section>
+
+<section class="view" id="v-saved"><div class="wrap">
+  <div class="head"><div><h2>Saved items</h2><p>Everything you've hearted, in one place.</p></div></div>
+  <div class="grid" id="savedGrid"></div>
+</div></section>
+
+<section class="view" id="v-messages"><div class="wrap">
+  <div class="head"><div><h2>Messages</h2><p>Talk through a swap before you offer.</p></div></div>
+  <div class="inbox" id="inbox"><div class="threads" id="threads"></div><div class="chat" id="chat"></div></div>
+</div></section>
+
 <section class="view" id="v-closet"><div class="wrap">
-  <div class="head"><div><h2>Your closet</h2><p>Pieces you've listed, plus items you've received in trades.</p></div></div>
+  <div class="head"><div><h2>Your closet</h2><p>Pieces you've listed, plus items you've received in trades.</p></div><a class="btn ghost" id="myShop" href="#shop" style="display:inline-flex;align-items:center;text-decoration:none">View my shop</a></div>
   <div class="two">
-    <form class="panel" id="listForm">
-      <b style="font-size:20px">List an item</b>
-      <label>Title<input id="fTitle" name="title" required maxlength="60" placeholder="e.g. Faded denim jacket"></label>
-      <div class="pair"><label>Brand<input name="brand" maxlength="30" placeholder="Brand"></label><label>Size<input name="size" required maxlength="12" placeholder="M"></label></div>
-      <div class="pair"><label>Type<select id="fKind" name="kind"></select></label><label>Condition<select name="cond"><option>Like new</option><option selected>Good</option><option>Worn in</option></select></label></div>
-      <div class="pair"><label>Est. value ($)<input name="value" type="number" min="1" max="5000" value="30" required></label><label>Colour<input name="color" type="color" value="#2b3cff" style="padding:4px"></label></div>
-      <label>Would swap for<input name="wants" maxlength="60" placeholder="e.g. Size 9 sneakers, outerwear"></label>
-      <label>Photo<input name="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif"></label>
-      <p class="err" id="listErr"></p>
-      <button class="btn acc" type="submit">List for trade</button>
-    </form>
+    <form class="panel" id="listForm"></form>
     <div class="grid" id="closetGrid"></div>
   </div>
 </div></section>
 
 <section class="view" id="v-offers"><div class="wrap">
   <div class="head"><div><h2>Trade offers</h2><p>When you accept, the proposer's fee is charged and you both see each other's shipping address.</p></div></div>
-  <div class="two">
+  <div class="two eq">
     <div class="panel"><b>Received</b><div id="inList"></div></div>
     <div class="panel"><b>Sent</b><div id="outList"></div></div>
   </div>
@@ -83,14 +97,17 @@
     </form>
   </div>
   <div id="profileBox" class="two" hidden>
-    <form class="panel" id="addrForm" style="display:grid;gap:12px">
-      <b style="font-size:20px">Shipping address</b>
-      <p class="small" style="margin:0">Shown only to people you complete a trade with, so they can post your item.</p>
-      <label>Address<textarea name="address" rows="4" maxlength="400" required></textarea></label>
-      <p class="err" id="addrErr"></p>
-      <button class="btn acc" type="submit">Save address</button>
+    <form class="panel" id="profForm" style="display:grid;gap:12px">
+      <b style="font-size:20px">Profile</b>
+      <label>Location<input name="location" maxlength="60" placeholder="e.g. Portland, OR"></label>
+      <label>Bio<textarea name="bio" rows="3" maxlength="300" placeholder="Your style, sizes, what you're hunting for"></textarea></label>
+      <label>Shipping address<textarea name="address" rows="4" maxlength="400" required></textarea></label>
+      <p class="small" style="margin:0">Your address is shown only to people you complete a trade with.</p>
+      <p class="err" id="profErr"></p>
+      <button class="btn acc" type="submit">Save profile</button>
     </form>
-    <div class="panel"><div class="small">Signed in as</div><div style="font-size:24px;font-weight:900" id="whoami"></div><div class="small" id="whoEmail"></div><p><button class="btn ghost" id="logoutBtn">Log out</button></p></div>
+    <div class="panel"><div class="who"><span id="whoAv"></span><div><div style="font-size:24px;font-weight:900" id="whoami"></div><div class="small" id="whoEmail"></div></div></div>
+      <p><a class="btn ghost" id="viewShop" href="#shop" style="display:inline-flex;align-items:center;text-decoration:none">View my shop</a> <button class="btn ghost" id="logoutBtn">Log out</button></p></div>
   </div>
 </div></section>
 

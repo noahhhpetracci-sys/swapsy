@@ -92,12 +92,12 @@ test('listings: create, photo check, search, category, remove', async () => {
     await list(a, 'Red dress', { kind: 'dress' });
     const fd = new FormData();
     for (const [k, v] of Object.entries({ title: 'Fake photo', size: 'M', value: '10' })) fd.append(k, v);
-    fd.append('photo', new Blob(['<script>alert(1)</script>'], { type: 'image/png' }), 'x.png');
+    fd.append('photos', new Blob(['<script>alert(1)</script>'], { type: 'image/png' }), 'x.png');
     assert.equal((await a('POST', '/api/items', fd)).status, 400);
     const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a0c80000000049454e44ae426082', 'hex');
     const fd2 = new FormData();
     for (const [k, v] of Object.entries({ title: 'Real photo', size: 'M', value: '10' })) fd2.append(k, v);
-    fd2.append('photo', new Blob([png], { type: 'image/png' }), 'x.png');
+    fd2.append('photos', new Blob([png], { type: 'image/png' }), 'x.png');
     const r2 = await a('POST', '/api/items', fd2);
     assert.equal(r2.status, 201);
     const pic = (await a('GET', `/api/items/${r2.body.id}`)).body.item.photo;
@@ -262,5 +262,86 @@ test('security: cross-site posts blocked, headers set, html escaped in api', asy
     assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
     assert.equal((await a('GET', '/api/items/abc')).status, 404);
     assert.equal((await a('GET', '/api/nope')).status, 404);
+  } finally { env.close(); }
+});
+
+test('profiles, follows, likes, filters, editing, brands', async () => {
+  const env = await setup();
+  try {
+    const a = await user(env, 'a@x.com', 'amy');
+    const b = await user(env, 'b@x.com', 'ben');
+    const a1 = await list(a, 'Levi jacket', { kind: 'jacket', brand: "Levi's", value: '60', size: 'L', cond: 'Like new' });
+    await list(a, 'Plain tee', { brand: 'Uniqlo', value: '10', size: 'S' });
+    await list(b, 'Ben tee', { brand: "Levi's", value: '25', size: 'M' });
+
+    assert.equal((await a('PUT', '/api/me', { bio: 'Vintage lover', location: 'Leeds' })).status, 200);
+    const prof = (await b('GET', '/api/users/amy')).body;
+    assert.equal(prof.user.bio, 'Vintage lover'); assert.equal(prof.items.length, 2); assert.equal(prof.user.is_me, false);
+    assert.equal((await b('GET', '/api/users/nobody')).status, 404);
+    assert.equal((await b('POST', '/api/users/amy/follow')).body.user.followers, 1);
+    assert.equal((await b('POST', '/api/users/amy/follow')).body.user.followers, 1, 'follow is idempotent');
+    assert.equal((await a('POST', '/api/users/amy/follow')).status, 400);
+    assert.equal((await b('GET', '/api/items?following=1')).body.items.length, 2);
+    assert.equal((await b('DELETE', '/api/users/amy/follow')).body.user.followers, 0);
+
+    assert.equal((await b('POST', `/api/items/${a1}/like`)).body.likes, 1);
+    assert.equal((await a('POST', `/api/items/${a1}/like`)).body.likes, 2);
+    assert.deepEqual((await b('GET', '/api/likes')).body.items.map((i) => i.id), [a1]);
+    assert.equal((await b('GET', `/api/items/${a1}`)).body.item.liked, true);
+    assert.equal((await b('DELETE', `/api/items/${a1}/like`)).body.likes, 1);
+
+    const titles = async (qs) => (await b('GET', '/api/items?' + qs)).body.items.map((i) => i.title);
+    assert.deepEqual(await titles('sort=value_desc'), ['Levi jacket', 'Ben tee', 'Plain tee']);
+    assert.deepEqual(await titles('sort=value_asc'), ['Plain tee', 'Ben tee', 'Levi jacket']);
+    assert.deepEqual(await titles('size=l'), ['Levi jacket']);
+    assert.deepEqual(await titles('cond=Like%20new'), ['Levi jacket']);
+    assert.deepEqual(await titles('min=20&max=30'), ['Ben tee']);
+    assert.deepEqual((await titles("brand=levi's")).sort(), ['Ben tee', 'Levi jacket']);
+    assert.equal((await b('GET', '/api/brands')).body.brands[0].n, 2);
+
+    const page = (await b('GET', `/api/items/${a1}`)).body;
+    assert.equal(page.seller.handle, 'amy'); assert.equal(page.more.length, 1);
+
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ title: 'Levi trucker jacket', size: 'L', kind: 'jacket', value: '65', description: 'Barely worn' })) fd.append(k, v);
+    assert.equal((await b('PUT', `/api/items/${a1}`, fd)).status, 404, 'cannot edit others');
+    const fd2 = new FormData();
+    for (const [k, v] of Object.entries({ title: 'Levi trucker jacket', size: 'L', kind: 'jacket', value: '65', description: 'Barely worn' })) fd2.append(k, v);
+    assert.equal((await a('PUT', `/api/items/${a1}`, fd2)).status, 200);
+    const ed = (await b('GET', `/api/items/${a1}`)).body.item;
+    assert.equal(ed.title, 'Levi trucker jacket'); assert.equal(ed.description, 'Barely worn'); assert.equal(ed.value, 65);
+  } finally { env.close(); }
+});
+
+test('messages and reviews', async () => {
+  const env = await setup();
+  try {
+    const a = await user(env, 'a@x.com', 'amy');
+    const b = await user(env, 'b@x.com', 'ben');
+    const ai = await list(a, 'Amy tee'); const bi = await list(b, 'Ben jeans');
+    assert.equal((await a('POST', '/api/threads/amy', { body: 'hi' })).status, 400);
+    assert.equal((await a('POST', '/api/threads/ben', { body: '' })).status, 400);
+    assert.equal((await a('POST', '/api/threads/ben', { body: 'Would you swap the jeans?', item: bi })).status, 201);
+    assert.equal((await b('GET', '/api/me')).body.counts.messages, 1);
+    const th = (await b('GET', '/api/threads')).body.threads;
+    assert.equal(th[0].with, 'amy'); assert.equal(th[0].unread, 1); assert.equal(th[0].last, 'Would you swap the jeans?');
+    const conv = (await b('GET', '/api/threads/amy')).body;
+    assert.equal(conv.messages.length, 1); assert.equal(conv.messages[0].mine, false); assert.equal(conv.items[bi].title, 'Ben jeans');
+    assert.equal((await b('GET', '/api/me')).body.counts.messages, 0, 'opening a thread marks it read');
+    await b('POST', '/api/threads/amy', { body: 'Sure, send an offer' });
+    assert.equal((await a('GET', '/api/threads/ben')).body.messages.length, 2);
+
+    const o = (await a('POST', '/api/offers', { give: ai, get: bi })).body.id;
+    assert.equal((await b('GET', '/api/me')).body.counts.offers, 1);
+    assert.equal((await a('POST', `/api/offers/${o}/review`, { stars: 5 })).status, 404, 'no review before acceptance');
+    await b('POST', `/api/offers/${o}/accept`);
+    assert.equal((await a('POST', `/api/offers/${o}/review`, { stars: 9 })).status, 400);
+    assert.equal((await a('POST', `/api/offers/${o}/review`, { stars: 5, body: 'Fast shipping!' })).status, 201);
+    assert.equal((await a('POST', `/api/offers/${o}/review`, { stars: 4 })).status, 409);
+    await b('POST', `/api/offers/${o}/review`, { stars: 4, body: 'Nice tee' });
+    const benProf = (await a('GET', '/api/users/ben')).body;
+    assert.equal(benProf.user.rating, 5); assert.equal(benProf.user.trades, 1); assert.equal(benProf.reviews[0].from_handle, 'amy');
+    const off = (await a('GET', '/api/offers')).body.offers[0];
+    assert.equal(off.my_review.stars, 5); assert.equal(off.their_review.stars, 4);
   } finally { env.close(); }
 });
