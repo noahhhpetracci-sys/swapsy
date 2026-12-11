@@ -27,7 +27,8 @@ You need three things: a host to run the server, a Stripe account to collect fee
 
 ### 2. Hosting (Render is the easiest; Railway or Fly.io also work)
 1. Put this folder in a GitHub repository (don't upload `node_modules`, `data` or `.env`; the `.gitignore` already leaves them out).
-2. At render.com: **New → Blueprint**, choose the repository. It reads `render.yaml` and sets up a web service with a **persistent disk**, which is needed because the database and photos are stored there. The Starter plan with a disk costs about $7–8 a month; the free plan has no disk and would lose all data on every restart.
+2. For a free test, open https://render.com/deploy?repo=https://github.com/noahhhpetracci-sys/swapsy and click through. It uses `render.yaml`, which runs on the free plan in demo-payment mode; data resets on every restart.
+   **Going live:** in the Render dashboard, switch the service to the Starter plan (about $7 a month), add a disk mounted at `/var/data`, and add the variables below plus `NODE_ENV=production` and `DATA_DIR=/var/data`. The disk is needed because the database and photos are stored there.
 3. Fill in the environment variables it asks for:
    - `BASE_URL`: your domain, e.g. `https://swapsy.com`
    - `ADMIN_EMAIL`: the email you'll sign up with

@@ -1,26 +1,14 @@
+# Free test setup: no card needed, demo payments, data resets on restart.
+# For the real launch, see "Going live" in README.md.
 services:
   - type: web
     name: swapsy
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     envVars:
-      - key: NODE_ENV
-        value: production
       - key: NODE_VERSION
         value: "22.13.0"
-      - key: DATA_DIR
-        value: /var/data
-      - key: BASE_URL
-        sync: false
       - key: ADMIN_EMAIL
         sync: false
-      - key: STRIPE_SECRET_KEY
-        sync: false
-      - key: STRIPE_WEBHOOK_SECRET
-        sync: false
-    disk:
-      name: swapsy-data
-      mountPath: /var/data
-      sizeGB: 5
